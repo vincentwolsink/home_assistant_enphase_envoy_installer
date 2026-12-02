@@ -1,6 +1,7 @@
 """Module to read production and consumption values from an Enphase Envoy on the local network."""
 
 import asyncio
+import copy
 import datetime
 import ipaddress
 import json
@@ -332,6 +333,9 @@ class EnvoyData:
     def __init__(self, reader):
         self.reader = reader
         self.data = {}
+        # Raw /ivp/meters and /ivp/meters/readings responses. Kept apart from
+        # self.data, where "endpoint_meters_readings" holds the merged list.
+        self._raw_meters = {}
         self.initial_update_finished = False
         self._required_endpoints = None
         super(object, self).__init__()
@@ -357,8 +361,12 @@ class EnvoyData:
             self.data[endpoint] = response.text
 
         if endpoint in ["endpoint_meters", "endpoint_meters_readings"]:
+            # Rebuild the merged list from both raw responses, so each meter keeps
+            # its "state" from /ivp/meters whichever endpoint was fetched last.
+            self._raw_meters[endpoint] = self.data[endpoint]
             self.data["endpoint_meters_readings"] = merge_metersdata(
-                self.data.get("endpoint_meters_readings", []), self.data[endpoint]
+                copy.deepcopy(self._raw_meters.get("endpoint_meters", [])),
+                copy.deepcopy(self._raw_meters.get("endpoint_meters_readings", [])),
             )
 
         _LOGGER.debug("Endpoint '%s' data: %s", endpoint, self.data[endpoint])

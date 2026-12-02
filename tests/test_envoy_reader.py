@@ -1185,6 +1185,83 @@ class TestMergeMetersdata:
         assert len(result) == 1
 
 
+class TestMetersStateMerge:
+    """The "state" from /ivp/meters must survive whichever endpoint is fetched last (#363)."""
+
+    METERS = (
+        {
+            "eid": 1,
+            "state": "enabled",
+            "measurementType": "net-consumption",
+            "phaseCount": 1,
+        },
+        {"eid": 2, "state": "enabled", "measurementType": "storage", "phaseCount": 1},
+    )
+
+    @staticmethod
+    def _readings(offset=0):
+        return [
+            {
+                "eid": 1,
+                "actEnergyRcvd": 100.0 + offset,
+                "channels": [{"actEnergyRcvd": 100.0 + offset}],
+            },
+            {
+                "eid": 2,
+                "actEnergyRcvd": 200.0 + offset,
+                "actEnergyDlvd": 300.0 + offset,
+                "channels": [
+                    {"actEnergyRcvd": 200.0 + offset, "actEnergyDlvd": 300.0 + offset}
+                ],
+            },
+        ]
+
+    @staticmethod
+    def _response(path, payload):
+        return httpx.Response(
+            200, json=payload, request=httpx.Request("GET", f"https://envoy{path}")
+        )
+
+    def _set(self, data, endpoint, payload):
+        path = (
+            "/ivp/meters" if endpoint == "endpoint_meters" else "/ivp/meters/readings"
+        )
+        data.set_endpoint_data(endpoint, self._response(path, payload))
+
+    def _assert_values(self, data, offset=0):
+        assert data.get("lifetime_net_production") == 100.0 + offset
+        assert data.get("lifetime_batteries_charged") == 200.0 + offset
+        assert data.get("lifetime_batteries_discharged") == 300.0 + offset
+        assert data.get("lifetime_batteries_charged_l1") == 200.0 + offset
+
+    @pytest.mark.parametrize("readings_first", [True, False])
+    def test_state_kept_regardless_of_order(self, readings_first):
+        data = EnvoyMeteredWithCT(make_reader())
+        for cycle in range(3):
+            order = [
+                ("endpoint_meters", self.METERS),
+                ("endpoint_meters_readings", self._readings(cycle)),
+            ]
+            if readings_first:
+                order.reverse()
+            for endpoint, payload in order:
+                self._set(data, endpoint, payload)
+            self._assert_values(data, cycle)
+
+    def test_readings_only_update_keeps_state(self):
+        data = EnvoyMeteredWithCT(make_reader())
+        self._set(data, "endpoint_meters", self.METERS)
+        self._set(data, "endpoint_meters_readings", self._readings())
+        self._set(data, "endpoint_meters_readings", self._readings(10))
+        self._assert_values(data, 10)
+
+    def test_raw_meters_not_mutated(self):
+        data = EnvoyMeteredWithCT(make_reader())
+        self._set(data, "endpoint_meters", self.METERS)
+        self._set(data, "endpoint_meters_readings", self._readings())
+        assert "actEnergyRcvd" not in data.data["endpoint_meters"][0]
+
+
 # ===========================================================================
 # Endpoint registration
 # ===========================================================================
