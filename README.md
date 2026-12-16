@@ -177,6 +177,10 @@ Or follow these steps:
 ## Credits
 Based on work from [@briancmpbll](https://github.com/briancmpbll/home_assistant_custom_envoy)
 
+## Disclaimer
+This is an independent, community-maintained project. It is not affiliated with, endorsed by, or supported by Enphase Energy, Inc.
+Enphase and Envoy are trademarks or registered trademarks of Enphase Energy, Inc., used here only to describe compatibility.
+
 [releases-shield]: https://img.shields.io/github/v/release/vincentwolsink/home_assistant_enphase_envoy_installer.svg?style=for-the-badge
 [releases]: https://github.com/vincentwolsink/home_assistant_enphase_envoy_installer/releases
 [maintainer-shield]: https://img.shields.io/badge/maintainer-vincentwolsink-blue.svg?style=for-the-badge
