@@ -1168,11 +1168,13 @@ class EnvoyReader:
         _LOGGER.debug("Using manually supplied token of type %s", self.token_type)
 
         if not await self._refresh_token_cookies(force=True):
-            if self._jwt_check_status in (401, 403):
-                raise ManualTokenError("Supplied token was rejected by the Envoy")
-            raise EnvoyError(
-                f"Envoy token check failed with HTTP {self._jwt_check_status}"
-            )
+            self._raise_manual_token_check_failure()
+
+    def _raise_manual_token_check_failure(self):
+        """Classify a failed Envoy check of the manually supplied token."""
+        if self._jwt_check_status in (401, 403):
+            raise ManualTokenError("Supplied token was rejected by the Envoy")
+        raise EnvoyError(f"Envoy token check failed with HTTP {self._jwt_check_status}")
 
     async def _refresh_token_cookies(self, force=False):
         """
@@ -1290,7 +1292,11 @@ class EnvoyReader:
                 else:
                     # Token is still valid (the background refresh loop keeps
                     # it fresh); just refresh the session cookies.
-                    await self._refresh_token_cookies()
+                    if (
+                        not await self._refresh_token_cookies()
+                        and self.token_source == "manual"
+                    ):
+                        self._raise_manual_token_check_failure()
 
     async def _token_refresh_step(self):
         """One iteration of the proactive refresh loop.

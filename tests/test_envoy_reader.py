@@ -1914,6 +1914,34 @@ class TestManualToken:
             await r.init_authentication()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("status", "error"),
+        [(401, ManualTokenError), (403, ManualTokenError), (503, EnvoyError)],
+    )
+    async def test_restored_token_check_failure_is_classified(self, status, error):
+        token = self._token(3600)
+        r = self._reader(token)
+        r._store_data["token"] = token
+        self._jwt_check(r, status)
+
+        with pytest.raises(error) as exc:
+            await r.init_authentication()
+        if error is EnvoyError:
+            assert not isinstance(exc.value, ManualTokenError)
+
+    @pytest.mark.asyncio
+    async def test_restored_token_reuses_existing_session(self):
+        token = self._token(3600)
+        r = self._reader(token)
+        r._store_data["token"] = token
+        r._cookies_token = token
+        r._async_post = AsyncMock()
+
+        await r.init_authentication()
+
+        r._async_post.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_envoy_server_error_is_not_a_token_error(self):
         r = self._reader(self._token(3600))
         self._jwt_check(r, 503)
