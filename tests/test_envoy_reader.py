@@ -63,6 +63,7 @@ EnvoyError = envoy_reader_mod.EnvoyError
 ENVOY_MODEL_M = envoy_reader_mod.ENVOY_MODEL_M
 ENVOY_MODEL_S = envoy_reader_mod.ENVOY_MODEL_S
 EnlightenError = envoy_reader_mod.EnlightenError
+ManualTokenError = envoy_reader_mod.ManualTokenError
 
 ENDPOINTS = {}
 for fname in os.listdir(TEST_DATA_DIR):
@@ -1825,3 +1826,176 @@ class TestCtFallbackPaths:
 
         assert "endpoint_production_report" not in endpoints
         assert "endpoint_production_json" not in endpoints
+
+
+# ===========================================================================
+# Manually supplied token
+# ===========================================================================
+
+
+class TestManualToken:
+    @staticmethod
+    def _reader(token):
+        return EnvoyReader("192.168.1.1", token_source="manual", manual_token=token)
+
+    @staticmethod
+    def _token(seconds, user="installer"):
+        return jwt.encode(
+            {"exp": int(time.time()) + seconds, "enphaseUser": user},
+            "secret",
+            algorithm="HS256",
+        )
+
+    @pytest.mark.asyncio
+    async def test_uses_supplied_token_without_cloud(self):
+        token = self._token(3600)
+        r = self._reader(token)
+        r._fetch_entrez_token = AsyncMock()
+        r._fetch_enlighten_token = AsyncMock()
+        r._refresh_token_cookies = AsyncMock(return_value=True)
+
+        await r.init_authentication()
+
+        assert r._token == token
+        assert r.token_type == "installer"
+        assert r.disable_installer_account_use is False
+        r._fetch_entrez_token.assert_not_awaited()
+        r._fetch_enlighten_token.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_owner_token_disables_installer_use(self):
+        r = self._reader(self._token(3600, user="owner"))
+        r._refresh_token_cookies = AsyncMock(return_value=True)
+
+        await r.init_authentication()
+
+        assert r.disable_installer_account_use is True
+
+    @pytest.mark.asyncio
+    async def test_expired_token_raises(self):
+        r = self._reader(self._token(-10))
+        r._refresh_token_cookies = AsyncMock(return_value=True)
+
+        with pytest.raises(ManualTokenError):
+            await r.init_authentication()
+
+    @pytest.mark.asyncio
+    async def test_token_within_refresh_buffer_is_still_used(self):
+        r = self._reader(self._token(60))
+        r.token_refresh_buffer_seconds = 300
+        r._refresh_token_cookies = AsyncMock(return_value=True)
+
+        await r.init_authentication()
+
+        assert r._token == r.manual_token
+
+    @pytest.mark.asyncio
+    async def test_garbage_token_raises(self):
+        r = self._reader("not-a-jwt")
+
+        with pytest.raises(ManualTokenError):
+            await r.init_authentication()
+
+    @staticmethod
+    def _jwt_check(r, status):
+        async def check(force=False):
+            r._jwt_check_status = status
+            return status == 200
+
+        r._refresh_token_cookies = check
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [401, 403])
+    async def test_token_rejected_by_envoy_raises(self, status):
+        r = self._reader(self._token(3600))
+        self._jwt_check(r, status)
+
+        with pytest.raises(ManualTokenError):
+            await r.init_authentication()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("status", "error"),
+        [(401, ManualTokenError), (403, ManualTokenError), (503, EnvoyError)],
+    )
+    async def test_restored_token_check_failure_is_classified(self, status, error):
+        token = self._token(3600)
+        r = self._reader(token)
+        r._store_data["token"] = token
+        self._jwt_check(r, status)
+
+        with pytest.raises(error) as exc:
+            await r.init_authentication()
+        if error is EnvoyError:
+            assert not isinstance(exc.value, ManualTokenError)
+
+    @pytest.mark.asyncio
+    async def test_restored_token_reuses_existing_session(self):
+        token = self._token(3600)
+        r = self._reader(token)
+        r._store_data["token"] = token
+        r._cookies_token = token
+        r._async_post = AsyncMock()
+
+        await r.init_authentication()
+
+        r._async_post.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_envoy_server_error_is_not_a_token_error(self):
+        r = self._reader(self._token(3600))
+        self._jwt_check(r, 503)
+
+        with pytest.raises(EnvoyError) as exc:
+            await r.init_authentication()
+        assert not isinstance(exc.value, ManualTokenError)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "claims",
+        [{"enphaseUser": "owner"}, {"exp": "soon"}, {"exp": None}],
+        ids=["missing", "string", "null"],
+    )
+    async def test_bad_expiry_claim_raises(self, claims):
+        r = self._reader(jwt.encode(claims, "secret", algorithm="HS256"))
+        r._refresh_token_cookies = AsyncMock(return_value=True)
+
+        with pytest.raises(ManualTokenError):
+            await r.init_authentication()
+
+    @pytest.mark.asyncio
+    async def test_supplied_token_overrides_cached_token(self):
+        supplied = self._token(3600, user="owner")
+        r = self._reader(supplied)
+        r._store_data["token"] = self._token(3600, user="installer")
+        r._refresh_token_cookies = AsyncMock(return_value=True)
+
+        await r.init_authentication()
+
+        assert r._token == supplied
+        assert r.disable_installer_account_use is True
+
+    @pytest.mark.asyncio
+    async def test_token_not_logged(self, caplog):
+        token = self._token(3600)
+        r = self._reader(token)
+        r._async_post = AsyncMock(
+            return_value=MagicMock(status_code=200, cookies={"sessionId": "s3cr3t"})
+        )
+
+        with caplog.at_level(logging.DEBUG):
+            await r.init_authentication()
+            await r.init_authentication()
+
+        assert token not in caplog.text
+        assert "s3cr3t" not in caplog.text
+        assert r._auth_log_context() == "(auth header: none, cookies: ['sessionId'])"
+
+    @pytest.mark.asyncio
+    async def test_no_background_refresh_loop(self):
+        r = self._reader(self._token(3600))
+        r._get_enphase_token = AsyncMock()
+
+        await asyncio.wait_for(r.run_token_refresh_loop(), timeout=1)
+
+        r._get_enphase_token.assert_not_awaited()

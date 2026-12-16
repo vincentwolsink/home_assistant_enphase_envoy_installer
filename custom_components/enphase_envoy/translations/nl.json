@@ -7,12 +7,15 @@
     "error": {
       "cannot_connect": "Kan geen verbinding maken met Envoy. Controleer host en serienummer.",
       "invalid_auth": "Inloggen mislukt. Controleer Enphase gebruikersnaam/wachtwoord.",
-      "unknown": "Onverwachte fout"
+      "unknown": "Onverwachte fout",
+      "invalid_token": "Het token is ongeldig, verlopen of geweigerd door de Envoy.",
+      "token_required": "Voer een token in bij gebruik van de handmatige login methode.",
+      "credentials_required": "Voer je Enphase gebruikersnaam en wachtwoord in, of gebruik de handmatige login methode met een token."
     },
     "flow_title": "{serial} ({host})",
     "step": {
       "user": {
-        "description": "Voer de hostname/ip en serienummer van je Envoy in. Gebruik je Enphase (installer) account gegevens.",
+        "description": "Voer de hostname/ip en serienummer van je Envoy in. Gebruik je Enphase (installer) account gegevens, of kies onder geavanceerde opties de handmatige login methode om zelf een token op te geven.",
         "data": {
           "host": "Host",
           "username": "Gebruikersnaam",
@@ -23,7 +26,11 @@
           "advanced_options": {
             "name": "Geavanceerde opties",
             "data": {
-              "token_source": "Login methode (token bron)"
+              "token_source": "Login methode (token bron)",
+              "token": "Token (alleen bij handmatige login methode)"
+            },
+            "data_description": {
+              "token": "Een Envoy token voor het serienummer van deze Envoy. Het kan niet automatisch vernieuwd worden: als het verloopt word je om een nieuw token gevraagd."
             }
           }
         }
@@ -34,7 +41,8 @@
     "token_source": {
       "options": {
         "entrez": "Entrez",
-        "enlighten": "Enlighten"
+        "enlighten": "Enlighten",
+        "manual": "Handmatig token"
       }
     }
   },

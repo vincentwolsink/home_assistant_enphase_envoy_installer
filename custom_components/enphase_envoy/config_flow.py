@@ -14,6 +14,7 @@ from homeassistant.const import (
     CONF_HOST,
     CONF_NAME,
     CONF_PASSWORD,
+    CONF_TOKEN,
     CONF_USERNAME,
 )
 from homeassistant.core import HomeAssistant, callback
@@ -35,13 +36,14 @@ from .const import (
     STORAGE_VERSION,
 )
 from .envoy_endpoints import ENVOY_ENDPOINTS
-from .envoy_reader import EnlightenError, EnvoyError, EnvoyReader
+from .envoy_reader import EnlightenError, EnvoyError, EnvoyReader, ManualTokenError
 
 _LOGGER = logging.getLogger(__name__)
 
 ENVOY = "Envoy"
 ADVANCED_OPTIONS = "advanced_options"
 REACHABILITY_TIMEOUT = 3
+TOKEN_SOURCES = ["entrez", "enlighten", "manual"]
 
 
 async def _async_check_host_is_envoy(
@@ -67,15 +69,18 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> EnvoyRead
     """Validate the user input allows us to connect."""
     envoy_reader = EnvoyReader(
         data[CONF_HOST],
-        enlighten_user=data[CONF_USERNAME],
-        enlighten_pass=data[CONF_PASSWORD],
+        enlighten_user=data.get(CONF_USERNAME),
+        enlighten_pass=data.get(CONF_PASSWORD),
         inverters=False,
         enlighten_serial_num=data[CONF_SERIAL],
         token_source=data[ADVANCED_OPTIONS][CONF_TOKEN_SOURCE],
+        manual_token=data[ADVANCED_OPTIONS].get(CONF_TOKEN),
     )
 
     try:
         await envoy_reader.get_data()
+    except ManualTokenError as err:
+        raise InvalidToken from err
     except EnlightenError as err:
         raise InvalidAuth from err
     except (EnvoyError, httpx.ConnectError) as err:
@@ -110,22 +115,34 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
             default_data[CONF_TOKEN_SOURCE] = self._current_entry.data.get(
                 CONF_TOKEN_SOURCE
             )
+            default_data[CONF_TOKEN] = self._current_entry.data.get(CONF_TOKEN)
 
         schema[vol.Required(CONF_HOST, default=default_data.get(CONF_HOST))] = str
         schema[vol.Required(CONF_SERIAL, default=default_data.get(CONF_SERIAL))] = str
-        schema[vol.Required(CONF_USERNAME, default=default_data.get(CONF_USERNAME))] = (
-            str
-        )
-        schema[vol.Required(CONF_PASSWORD, default=default_data.get(CONF_PASSWORD))] = (
-            str
-        )
+        # Credentials are not needed when a token is supplied manually.
+        schema[
+            vol.Optional(
+                CONF_USERNAME,
+                description={"suggested_value": default_data.get(CONF_USERNAME)},
+            )
+        ] = str
+        schema[
+            vol.Optional(
+                CONF_PASSWORD,
+                description={"suggested_value": default_data.get(CONF_PASSWORD)},
+            )
+        ] = str
         schema[vol.Required(ADVANCED_OPTIONS)] = section(
             vol.Schema(
                 {
                     vol.Required(
                         CONF_TOKEN_SOURCE,
                         default=default_data.get(CONF_TOKEN_SOURCE, "entrez"),
-                    ): vol.In(["entrez", "enlighten"])
+                    ): vol.In(TOKEN_SOURCES),
+                    vol.Optional(
+                        CONF_TOKEN,
+                        description={"suggested_value": default_data.get(CONF_TOKEN)},
+                    ): str,
                 }
             ),
             {"collapsed": True},
@@ -233,8 +250,24 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
                 and user_input[CONF_HOST] in self._async_current_hosts()
             ):
                 return self.async_abort(reason="already_configured")
+            advanced = user_input[ADVANCED_OPTIONS]
+            if advanced.get(CONF_TOKEN):
+                advanced[CONF_TOKEN] = advanced[CONF_TOKEN].strip()
             try:
+                if advanced[CONF_TOKEN_SOURCE] == "manual":
+                    if not advanced.get(CONF_TOKEN):
+                        raise TokenRequired
+                elif not user_input.get(CONF_USERNAME) or not user_input.get(
+                    CONF_PASSWORD
+                ):
+                    raise CredentialsRequired
                 envoy_reader = await validate_input(self.hass, user_input)
+            except TokenRequired:
+                errors["base"] = "token_required"
+            except CredentialsRequired:
+                errors["base"] = "credentials_required"
+            except InvalidToken:
+                errors["base"] = "invalid_token"
             except CannotConnect:
                 errors["base"] = "cannot_connect"
             except InvalidAuth:
@@ -248,6 +281,8 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
 
                 advanced_options = data.pop(ADVANCED_OPTIONS)
                 data[CONF_TOKEN_SOURCE] = advanced_options[CONF_TOKEN_SOURCE]
+                if data[CONF_TOKEN_SOURCE] == "manual":
+                    data[CONF_TOKEN] = advanced_options[CONF_TOKEN]
 
                 if self._current_entry:
                     # Remove saved token to prevent it being used after reconfire
@@ -397,3 +432,15 @@ class CannotConnect(HomeAssistantError):
 
 class InvalidAuth(HomeAssistantError):
     """Error to indicate there is invalid auth."""
+
+
+class InvalidToken(HomeAssistantError):
+    """Error to indicate the manually supplied token is not usable."""
+
+
+class TokenRequired(HomeAssistantError):
+    """Error to indicate the manual token source was chosen without a token."""
+
+
+class CredentialsRequired(HomeAssistantError):
+    """Error to indicate a cloud token source was chosen without credentials."""
