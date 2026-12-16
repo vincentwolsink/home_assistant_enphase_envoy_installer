@@ -3,7 +3,7 @@
     "flow_title": "{serial} ({host})",
     "step": {
       "user": {
-        "description": "Enter the hostname/ip and serial of your Envoy. Use your Enphase (installer) account credentials.",
+        "description": "Enter the hostname/ip and serial of your Envoy. Use your Enphase (installer) account credentials, or choose the manual login method under advanced options to supply a token yourself.",
         "data": {
           "host": "[%key:common::config_flow::data::host%]",
           "username": "[%key:common::config_flow::data::username%]",
@@ -14,7 +14,11 @@
           "advanced_options": {
             "name": "Advanced options",
             "data": {
-              "token_source": "Login method (token source)"
+              "token_source": "Login method (token source)",
+              "token": "Token (manual login method only)"
+            },
+            "data_description": {
+              "token": "An Envoy token for this Envoy's serial number. It cannot be renewed automatically: once it expires you are asked for a new one."
             }
           }
         }
@@ -23,7 +27,10 @@
     "error": {
       "cannot_connect": "[%key:common::config_flow::error::cannot_connect%]",
       "invalid_auth": "[%key:common::config_flow::error::invalid_auth%]",
-      "unknown": "[%key:common::config_flow::error::unknown%]"
+      "unknown": "[%key:common::config_flow::error::unknown%]",
+      "invalid_token": "The token is invalid, has expired or was rejected by the Envoy.",
+      "token_required": "Enter a token when using the manual login method.",
+      "credentials_required": "Enter your Enphase username and password, or use the manual login method with a token."
     },
     "abort": {
       "already_configured": "[%key:common::config_flow::abort::already_configured_device%]",
@@ -34,7 +41,8 @@
     "token_source": {
       "options": {
         "entrez": "Entrez",
-        "enlighten": "Enlighten"
+        "enlighten": "Enlighten",
+        "manual": "Manual token"
       }
     }
   },

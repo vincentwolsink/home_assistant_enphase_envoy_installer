@@ -14,6 +14,7 @@ from homeassistant.const import (
     CONF_HOST,
     CONF_NAME,
     CONF_PASSWORD,
+    CONF_TOKEN,
     CONF_USERNAME,
     EVENT_HOMEASSISTANT_STOP,
 )
@@ -48,7 +49,7 @@ from .const import (
     STORAGE_KEY,
     STORAGE_VERSION,
 )
-from .envoy_reader import EnlightenError, EnvoyReader, StreamData
+from .envoy_reader import EnlightenError, EnvoyReader, ManualTokenError, StreamData
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -74,8 +75,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     envoy_reader = EnvoyReader(
         config[CONF_HOST],
-        enlighten_user=config[CONF_USERNAME],
-        enlighten_pass=config[CONF_PASSWORD],
+        enlighten_user=config.get(CONF_USERNAME),
+        enlighten_pass=config.get(CONF_PASSWORD),
         inverters=True,
         enlighten_serial_num=config[CONF_SERIAL],
         store=store,
@@ -88,6 +89,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             else "endpoint_device_data"
         ),
         token_source=config.get(CONF_TOKEN_SOURCE),
+        manual_token=config.get(CONF_TOKEN),
         token_refresh_buffer_seconds=DEFAULT_TOKEN_REFRESH_BUFFER,
     )
     await envoy_reader._sync_store(load=True)
@@ -104,7 +106,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         ):
             try:
                 await envoy_reader.get_data()
-            except httpx.HTTPStatusError as err:
+            except (httpx.HTTPStatusError, ManualTokenError) as err:
                 raise ConfigEntryAuthFailed from err
             except (httpx.HTTPError, EnlightenError) as err:
                 raise UpdateFailed(f"Error communicating with API: {err}") from err

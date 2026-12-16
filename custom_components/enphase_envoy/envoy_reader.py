@@ -186,6 +186,10 @@ class EnlightenError(EnvoyReaderError):
     pass
 
 
+class ManualTokenError(EnlightenError):
+    """The manually supplied token is invalid or expired."""
+
+
 class EnvoyError(EnvoyReaderError):
     pass
 
@@ -827,6 +831,7 @@ class EnvoyReader:
         lifetime_production_correction=0,
         device_data_endpoint="endpoint_device_data",
         token_source=None,
+        manual_token=None,
     ):
         """Init the EnvoyReader."""
         self.host = host.lower()
@@ -851,6 +856,7 @@ class EnvoyReader:
         self.token_refresh_buffer_seconds = token_refresh_buffer_seconds
         self.token_type = None
         self.token_source = token_source
+        self.manual_token = manual_token
 
         self.data: EnvoyData = EnvoyStandard(self)
         self.required_endpoints = set()  # in case we would need it..
@@ -1109,6 +1115,10 @@ class EnvoyReader:
             return resp.text
 
     async def _get_enphase_token(self):
+        if self.token_source == "manual":
+            await self._use_manual_token()
+            return
+
         if self.token_source == "enlighten":
             self._token = await self._fetch_enlighten_token()
             _LOGGER.debug("Enlighten Token: %s", self._token)
@@ -1133,6 +1143,27 @@ class EnvoyReader:
         _LOGGER.debug("TOKEN TYPE: %s", self.token_type)
 
         await self._refresh_token_cookies()
+
+    async def _use_manual_token(self):
+        """Use the token supplied by the user; it cannot be refreshed."""
+        if not self.manual_token:
+            raise ManualTokenError("No token supplied")
+        try:
+            expired = self._is_enphase_token_expired(
+                self.manual_token, use_buffer=False
+            )
+        except EnlightenError as err:
+            raise ManualTokenError("Supplied token is not a valid token") from err
+        if expired:
+            raise ManualTokenError("Supplied token has expired")
+
+        self._token = self.manual_token
+        if self.token_type != "installer":
+            self.disable_installer_account_use = True
+        _LOGGER.debug("Using manually supplied token of type %s", self.token_type)
+
+        if not await self._refresh_token_cookies(force=True):
+            raise ManualTokenError("Supplied token was rejected by the Envoy")
 
     async def _refresh_token_cookies(self, force=False):
         """
@@ -1261,7 +1292,10 @@ class EnvoyReader:
 
         Runs as a background task: when a refresh fails, data polling
         continues on the current cookies and the refresh is retried.
+        A manually supplied token cannot be refreshed, so there is no loop.
         """
+        if self.token_source == "manual":
+            return
         while True:
             try:
                 delay = await self._token_refresh_step()

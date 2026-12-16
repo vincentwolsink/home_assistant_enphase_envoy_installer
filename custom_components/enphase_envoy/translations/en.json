@@ -7,12 +7,15 @@
     "error": {
       "cannot_connect": "Failed to connect to Envoy. Please check host and serial.",
       "invalid_auth": "Cannot login. Please check Enphase username/password.",
-      "unknown": "Unexpected error"
+      "unknown": "Unexpected error",
+      "invalid_token": "The token is invalid, has expired or was rejected by the Envoy.",
+      "token_required": "Enter a token when using the manual login method.",
+      "credentials_required": "Enter your Enphase username and password, or use the manual login method with a token."
     },
     "flow_title": "{serial} ({host})",
     "step": {
       "user": {
-        "description": "Enter the hostname/ip and serial of your Envoy. Use your Enphase (installer) account credentials.",
+        "description": "Enter the hostname/ip and serial of your Envoy. Use your Enphase (installer) account credentials, or choose the manual login method under advanced options to supply a token yourself.",
         "data": {
           "host": "Host",
           "username": "Username",
@@ -23,7 +26,11 @@
           "advanced_options": {
             "name": "Advanced options",
             "data": {
-              "token_source": "Login method (token source)"
+              "token_source": "Login method (token source)",
+              "token": "Token (manual login method only)"
+            },
+            "data_description": {
+              "token": "An Envoy token for this Envoy's serial number. It cannot be renewed automatically: once it expires you are asked for a new one."
             }
           }
         }
@@ -34,7 +41,8 @@
     "token_source": {
       "options": {
         "entrez": "Entrez",
-        "enlighten": "Enlighten"
+        "enlighten": "Enlighten",
+        "manual": "Manual token"
       }
     }
   },
