@@ -849,6 +849,8 @@ class EnvoyReader:
         # Token the current session cookies were minted for; used to avoid
         # re-minting a session on every poll cycle.
         self._cookies_token = ""
+        # HTTP status of the last token check against the Envoy.
+        self._jwt_check_status = None
         self.enlighten_user = enlighten_user
         self.enlighten_pass = enlighten_pass
         self.commissioned = commissioned
@@ -921,6 +923,12 @@ class EnvoyReader:
         self._store_data["token"] = token_value
         self._store_update_pending = True
 
+    def _auth_log_context(self):
+        """Describe the auth sent with a request, without credential values."""
+        header = "bearer" if self._authorization_header else "none"
+        cookies = list(self._cookies) if self._cookies else []
+        return f"(auth header: {header}, cookies: {cookies})"
+
     async def _sync_store(self, load=False):
         if (self._store and not self._store_data) or load:
             self._store_data = await self._store.async_load() or {}
@@ -954,10 +962,9 @@ class EnvoyReader:
         counted per cycle and retried on the next update run instead.
         """
         _LOGGER.debug(
-            "HTTP GET Attempt #1: %s: Header:%s Cookies:%s",
+            "HTTP GET Attempt #1: %s %s",
             url,
-            self._authorization_header,
-            self._cookies,
+            self._auth_log_context(),
         )
         async with self.async_client as client:
             resp = await client.get(
@@ -982,10 +989,9 @@ class EnvoyReader:
                     await self._get_enphase_token()
 
             _LOGGER.debug(
-                "HTTP GET Attempt #2: %s: Header:%s Cookies:%s",
+                "HTTP GET Attempt #2: %s %s",
                 url,
-                self._authorization_header,
-                self._cookies,
+                self._auth_log_context(),
             )
             async with self.async_client as client:
                 resp = await client.get(
@@ -1012,16 +1018,14 @@ class EnvoyReader:
                     **kwargs,
                 )
                 _LOGGER.debug("HTTP POST %s: %s: %s", url, resp, resp.text)
-                _LOGGER.debug("HTTP POST Cookie: %s", resp.cookies)
+                _LOGGER.debug("HTTP POST cookies received: %s", list(resp.cookies))
                 return resp
         except httpx.TransportError as e:
             _LOGGER.debug("TransportError: %s", e)
             raise
 
     async def _async_put(self, url, data, **kwargs):
-        _LOGGER.debug(
-            "HTTP PUT Attempt: %s Header: %s", url, self._authorization_header
-        )
+        _LOGGER.debug("HTTP PUT Attempt: %s %s", url, self._auth_log_context())
         _LOGGER.debug("HTTP PUT Data: %s", data)
         try:
             async with self.async_client as client:
@@ -1121,10 +1125,10 @@ class EnvoyReader:
 
         if self.token_source == "enlighten":
             self._token = await self._fetch_enlighten_token()
-            _LOGGER.debug("Enlighten Token: %s", self._token)
+            _LOGGER.debug("Received Enlighten token")
         else:
             self._token = await self._fetch_entrez_token()
-            _LOGGER.debug("Entrez Token: %s", self._token)
+            _LOGGER.debug("Received Entrez token")
 
         if self._is_enphase_token_expired(self._token):
             raise EnlightenError("Just received token already expired")
@@ -1152,7 +1156,8 @@ class EnvoyReader:
             expired = self._is_enphase_token_expired(
                 self.manual_token, use_buffer=False
             )
-        except EnlightenError as err:
+        except (EnlightenError, KeyError, TypeError, ValueError, OverflowError) as err:
+            # Undecodable token, or a missing / non-numeric "exp" claim.
             raise ManualTokenError("Supplied token is not a valid token") from err
         if expired:
             raise ManualTokenError("Supplied token has expired")
@@ -1163,7 +1168,11 @@ class EnvoyReader:
         _LOGGER.debug("Using manually supplied token of type %s", self.token_type)
 
         if not await self._refresh_token_cookies(force=True):
-            raise ManualTokenError("Supplied token was rejected by the Envoy")
+            if self._jwt_check_status in (401, 403):
+                raise ManualTokenError("Supplied token was rejected by the Envoy")
+            raise EnvoyError(
+                f"Envoy token check failed with HTTP {self._jwt_check_status}"
+            )
 
     async def _refresh_token_cookies(self, force=False):
         """
@@ -1188,6 +1197,7 @@ class EnvoyReader:
         token_validation = await self._async_post(
             ENDPOINT_URL_CHECK_JWT.format(self.host)
         )
+        self._jwt_check_status = token_validation.status_code
 
         if token_validation.status_code == 200:
             # set the cookies for future clients
@@ -1262,13 +1272,18 @@ class EnvoyReader:
         # coordinator and the background token refresh loop share this
         # reader and must never refresh the token or cookies concurrently.
         async with self._auth_lock:
-            _LOGGER.debug("Checking Token value: %s", self._token)
+            _LOGGER.debug("Checking token")
             # Check if a token has already been retrieved
             if self._token == "":
-                _LOGGER.debug("Found empty token: %s", self._token)
+                _LOGGER.debug("Found empty token")
+                await self._get_enphase_token()
+            elif self.token_source == "manual" and self._token != self.manual_token:
+                # A cached token from an earlier configuration must never
+                # override the token the user supplied.
+                _LOGGER.debug("Cached token differs from supplied token")
                 await self._get_enphase_token()
             else:
-                _LOGGER.debug("Token is populated: %s", self._token)
+                _LOGGER.debug("Token is populated")
                 if self._is_enphase_token_expired(self._token, use_buffer=False):
                     _LOGGER.debug("Found Expired token - Retrieving new token")
                     await self._get_enphase_token()
@@ -1357,10 +1372,9 @@ class EnvoyReader:
 
         try:
             _LOGGER.debug(
-                "HTTP GET stream: %s: Header:%s Cookies:%s",
+                "HTTP GET stream: %s %s",
                 url,
-                self._authorization_header,
-                self._cookies,
+                self._auth_log_context(),
             )
             async with stream_client.stream(
                 "GET",

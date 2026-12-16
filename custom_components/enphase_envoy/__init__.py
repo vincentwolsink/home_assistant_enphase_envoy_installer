@@ -49,7 +49,13 @@ from .const import (
     STORAGE_KEY,
     STORAGE_VERSION,
 )
-from .envoy_reader import EnlightenError, EnvoyReader, ManualTokenError, StreamData
+from .envoy_reader import (
+    EnlightenError,
+    EnvoyError,
+    EnvoyReader,
+    ManualTokenError,
+    StreamData,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -108,7 +114,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 await envoy_reader.get_data()
             except (httpx.HTTPStatusError, ManualTokenError) as err:
                 raise ConfigEntryAuthFailed from err
-            except (httpx.HTTPError, EnlightenError) as err:
+            except (httpx.HTTPError, EnlightenError, EnvoyError) as err:
                 raise UpdateFailed(f"Error communicating with API: {err}") from err
 
             # The envoy_reader.all_values will adjust production values, based on option key
@@ -129,7 +135,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     try:
         await coordinator.async_config_entry_first_refresh()
-    except ConfigEntryAuthFailed:
+    except ConfigEntryAuthFailed as err:
+        # A rejected manual token needs a new token, not reduced polling.
+        if isinstance(err.__cause__, ManualTokenError):
+            raise
         envoy_reader.get_inverters = False
         await coordinator.async_config_entry_first_refresh()
 

@@ -1896,13 +1896,72 @@ class TestManualToken:
         with pytest.raises(ManualTokenError):
             await r.init_authentication()
 
+    @staticmethod
+    def _jwt_check(r, status):
+        async def check(force=False):
+            r._jwt_check_status = status
+            return status == 200
+
+        r._refresh_token_cookies = check
+
     @pytest.mark.asyncio
-    async def test_token_rejected_by_envoy_raises(self):
+    @pytest.mark.parametrize("status", [401, 403])
+    async def test_token_rejected_by_envoy_raises(self, status):
         r = self._reader(self._token(3600))
-        r._refresh_token_cookies = AsyncMock(return_value=False)
+        self._jwt_check(r, status)
 
         with pytest.raises(ManualTokenError):
             await r.init_authentication()
+
+    @pytest.mark.asyncio
+    async def test_envoy_server_error_is_not_a_token_error(self):
+        r = self._reader(self._token(3600))
+        self._jwt_check(r, 503)
+
+        with pytest.raises(EnvoyError) as exc:
+            await r.init_authentication()
+        assert not isinstance(exc.value, ManualTokenError)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "claims",
+        [{"enphaseUser": "owner"}, {"exp": "soon"}, {"exp": None}],
+        ids=["missing", "string", "null"],
+    )
+    async def test_bad_expiry_claim_raises(self, claims):
+        r = self._reader(jwt.encode(claims, "secret", algorithm="HS256"))
+        r._refresh_token_cookies = AsyncMock(return_value=True)
+
+        with pytest.raises(ManualTokenError):
+            await r.init_authentication()
+
+    @pytest.mark.asyncio
+    async def test_supplied_token_overrides_cached_token(self):
+        supplied = self._token(3600, user="owner")
+        r = self._reader(supplied)
+        r._store_data["token"] = self._token(3600, user="installer")
+        r._refresh_token_cookies = AsyncMock(return_value=True)
+
+        await r.init_authentication()
+
+        assert r._token == supplied
+        assert r.disable_installer_account_use is True
+
+    @pytest.mark.asyncio
+    async def test_token_not_logged(self, caplog):
+        token = self._token(3600)
+        r = self._reader(token)
+        r._async_post = AsyncMock(
+            return_value=MagicMock(status_code=200, cookies={"sessionId": "s3cr3t"})
+        )
+
+        with caplog.at_level(logging.DEBUG):
+            await r.init_authentication()
+            await r.init_authentication()
+
+        assert token not in caplog.text
+        assert "s3cr3t" not in caplog.text
+        assert r._auth_log_context() == "(auth header: none, cookies: ['sessionId'])"
 
     @pytest.mark.asyncio
     async def test_no_background_refresh_loop(self):
