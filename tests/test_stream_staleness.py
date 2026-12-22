@@ -293,6 +293,40 @@ async def test_unexpected_error_still_logs_traceback(caplog):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        httpx.ConnectError("Envoy is offline"),
+        envoy_reader_mod.EnlightenError("cloud login failed"),
+    ],
+)
+async def test_temporary_auth_failure_retries(error):
+    """A temporary authentication failure keeps the stream reconnecting."""
+    reader = _make_reader(init_authentication=AsyncMock(side_effect=error))
+
+    assert await reader.stream_reader() is True
+
+
+@pytest.mark.asyncio
+async def test_manual_token_failure_stops_reconnection():
+    """A rejected manual token needs user action, so stop reconnecting."""
+    error = envoy_reader_mod.ManualTokenError("token expired")
+    reader = _make_reader(init_authentication=AsyncMock(side_effect=error))
+
+    assert await reader.stream_reader() is False
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_auth_propagates():
+    """Unloading the entry can still cancel the stream while it logs in."""
+    error = asyncio.CancelledError()
+    reader = _make_reader(init_authentication=AsyncMock(side_effect=error))
+
+    with pytest.raises(asyncio.CancelledError):
+        await reader.stream_reader()
+
+
+@pytest.mark.asyncio
 async def test_stream_401_reauths_and_retries():
     """Stream re-authenticates and returns True on 401 to keep reconnecting.
 

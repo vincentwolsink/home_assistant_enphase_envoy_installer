@@ -1357,7 +1357,19 @@ class EnvoyReader:
 
     async def stream_reader(self, meter_callback=None):
         # First, login, etc, make sure we have a token.
-        await self.init_authentication()
+        try:
+            await self.init_authentication()
+        except ManualTokenError as e:
+            # Only the user can supply a new token, and that reloads the entry.
+            _LOGGER.warning("Realtime stream authentication failed: %s", e)
+            return False
+        # Intentionally broad: a temporary authentication failure must not
+        # permanently stop the realtime updates.
+        except Exception as e:  # noqa: BLE001
+            _LOGGER.warning(
+                "Realtime stream authentication failed (%s), reconnecting", e
+            )
+            return True
 
         if not self.is_metering_enabled or self.endpoint_type != ENVOY_MODEL_M:
             _LOGGER.debug(
