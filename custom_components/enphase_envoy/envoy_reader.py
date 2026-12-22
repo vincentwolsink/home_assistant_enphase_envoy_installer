@@ -1449,6 +1449,9 @@ class EnvoyReader:
             self.is_receiving_realtime_data = False
             await stream_client.aclose()
 
+        # A dropped connection is recoverable: keep reconnecting.
+        return True
+
     async def update_endpoints(self, endpoints=None):
         """Update one or more endpoints, and set the appropriate class attribute.
 

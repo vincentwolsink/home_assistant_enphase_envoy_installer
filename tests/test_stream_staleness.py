@@ -124,7 +124,7 @@ class _FakeClient:
 
 @pytest.mark.asyncio
 async def test_stream_reconnects_on_read_timeout():
-    """Stream returns None (triggering reconnection) when ReadTimeout is raised."""
+    """Stream returns True (triggering reconnection) when ReadTimeout is raised."""
     reader = _make_reader()
 
     # Simulate a response whose aiter_text raises ReadTimeout (as httpx
@@ -143,9 +143,8 @@ async def test_stream_reconnects_on_read_timeout():
     ):
         result = await reader.stream_reader(meter_callback=MagicMock())
 
-    # stream_reader returns None on ReadTimeout (not False), so the
-    # reconnection loop in __init__.py will reconnect.
-    assert result is None
+    # A falsy result would stop the reconnection loop in __init__.py.
+    assert result is True
     assert reader.is_receiving_realtime_data is False
     assert fake_client.closed
 
@@ -263,8 +262,8 @@ async def test_transport_error_logged_as_warning_without_traceback(caplog):
     ):
         result = await reader.stream_reader(meter_callback=MagicMock())
 
-    # Returns None so __init__.py reconnects after 30s
-    assert result is None
+    # Returns True so __init__.py reconnects after 30s
+    assert result is True
     warnings = [r for r in caplog.records if r.levelname == "WARNING"]
     assert any("Realtime data connection lost" in r.message for r in warnings)
     assert "Unexpected realtime data error" not in caplog.text
@@ -289,7 +288,7 @@ async def test_unexpected_error_still_logs_traceback(caplog):
     ):
         result = await reader.stream_reader(meter_callback=MagicMock())
 
-    assert result is None
+    assert result is True
     assert "Unexpected realtime data error" in caplog.text
 
 
