@@ -104,6 +104,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # cloud refresh never blocks or fails the data polling cycle.
     token_refresh_task = asyncio.create_task(envoy_reader.run_token_refresh_loop())
 
+    # The unload callbacks also run when setup fails, so a config entry that is
+    # being retried does not leave a refresh loop behind on every attempt.
+    @callback
+    def _cancel_token_refresh() -> None:
+        token_refresh_task.cancel()
+
+    entry.async_on_unload(_cancel_token_refresh)
+
     async def async_update_data():
         """Fetch data from API endpoint."""
         data = {}

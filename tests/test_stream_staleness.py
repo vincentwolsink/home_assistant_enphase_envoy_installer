@@ -124,7 +124,7 @@ class _FakeClient:
 
 @pytest.mark.asyncio
 async def test_stream_reconnects_on_read_timeout():
-    """Stream returns None (triggering reconnection) when ReadTimeout is raised."""
+    """Stream returns True (triggering reconnection) when ReadTimeout is raised."""
     reader = _make_reader()
 
     # Simulate a response whose aiter_text raises ReadTimeout (as httpx
@@ -143,9 +143,8 @@ async def test_stream_reconnects_on_read_timeout():
     ):
         result = await reader.stream_reader(meter_callback=MagicMock())
 
-    # stream_reader returns None on ReadTimeout (not False), so the
-    # reconnection loop in __init__.py will reconnect.
-    assert result is None
+    # A falsy result would stop the reconnection loop in __init__.py.
+    assert result is True
     assert reader.is_receiving_realtime_data is False
     assert fake_client.closed
 
@@ -263,8 +262,8 @@ async def test_transport_error_logged_as_warning_without_traceback(caplog):
     ):
         result = await reader.stream_reader(meter_callback=MagicMock())
 
-    # Returns None so __init__.py reconnects after 30s
-    assert result is None
+    # Returns True so __init__.py reconnects after 30s
+    assert result is True
     warnings = [r for r in caplog.records if r.levelname == "WARNING"]
     assert any("Realtime data connection lost" in r.message for r in warnings)
     assert "Unexpected realtime data error" not in caplog.text
@@ -289,8 +288,42 @@ async def test_unexpected_error_still_logs_traceback(caplog):
     ):
         result = await reader.stream_reader(meter_callback=MagicMock())
 
-    assert result is None
+    assert result is True
     assert "Unexpected realtime data error" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        httpx.ConnectError("Envoy is offline"),
+        envoy_reader_mod.EnlightenError("cloud login failed"),
+    ],
+)
+async def test_temporary_auth_failure_retries(error):
+    """A temporary authentication failure keeps the stream reconnecting."""
+    reader = _make_reader(init_authentication=AsyncMock(side_effect=error))
+
+    assert await reader.stream_reader() is True
+
+
+@pytest.mark.asyncio
+async def test_manual_token_failure_stops_reconnection():
+    """A rejected manual token needs user action, so stop reconnecting."""
+    error = envoy_reader_mod.ManualTokenError("token expired")
+    reader = _make_reader(init_authentication=AsyncMock(side_effect=error))
+
+    assert await reader.stream_reader() is False
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_auth_propagates():
+    """Unloading the entry can still cancel the stream while it logs in."""
+    error = asyncio.CancelledError()
+    reader = _make_reader(init_authentication=AsyncMock(side_effect=error))
+
+    with pytest.raises(asyncio.CancelledError):
+        await reader.stream_reader()
 
 
 @pytest.mark.asyncio
