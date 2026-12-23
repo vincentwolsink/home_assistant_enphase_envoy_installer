@@ -256,6 +256,71 @@ class TestEnvoyMetered:
         r = self._setup()
         assert r.data.get("voltage") == 248.393
 
+    @staticmethod
+    def _ct(measurement_type, volts, active=1):
+        return {
+            "type": "eim",
+            "measurementType": measurement_type,
+            "activeCount": active,
+            "rmsVoltage": sum(volts),
+            "lines": [{"rmsVoltage": v} for v in volts],
+        }
+
+    def _voltage_reader(self, production=None, consumption=()):
+        r = make_reader()
+        r.data = EnvoyMetered(r)
+        r.data.data = {
+            "endpoint_production_json": {
+                "production": [{"type": "inverters", "wNow": 0}]
+                + ([production] if production else []),
+                "consumption": list(consumption),
+            }
+        }
+        return r
+
+    def test_voltage_prefers_production_ct(self):
+        r = self._voltage_reader(
+            production=self._ct("production", [230.1, 231.1]),
+            consumption=[self._ct("net-consumption", [229.0, 228.0])],
+        )
+        assert r.data.get("voltage") == pytest.approx(461.2)
+        assert r.data.get("voltage_l1") == 230.1
+        assert r.data.get("voltage_l2") == 231.1
+
+    def test_voltage_production_ct_only(self):
+        r = self._voltage_reader(production=self._ct("production", [230.1]))
+        assert r.data.get("voltage") == 230.1
+        assert r.data.get("voltage_l1") == 230.1
+        assert r.data.get("voltage_l2") is None
+
+    def test_voltage_falls_back_to_net_consumption_ct(self):
+        r = self._voltage_reader(
+            production=self._ct("production", [0.0], active=0),
+            consumption=[
+                self._ct("total-consumption", [228.0, 227.0]),
+                self._ct("net-consumption", [229.0, 228.5]),
+            ],
+        )
+        assert r.data.get("voltage") == 457.5
+        assert r.data.get("voltage_l1") == 229.0
+        assert r.data.get("voltage_l2") == 228.5
+        assert r.data.get("voltage_l3") is None
+
+    def test_voltage_falls_back_to_total_consumption_ct(self):
+        r = self._voltage_reader(
+            consumption=[
+                self._ct("total-consumption", [228.0]),
+                self._ct("net-consumption", [229.0], active=0),
+            ],
+        )
+        assert r.data.get("voltage") == 228.0
+        assert r.data.get("voltage_l1") == 228.0
+
+    def test_voltage_none_without_any_ct(self):
+        r = self._voltage_reader()
+        assert r.data.get("voltage") is None
+        assert r.data.get("voltage_l1") is None
+
     def test_consumption(self):
         r = self._setup()
         assert r.data.get("consumption") == 3441.236

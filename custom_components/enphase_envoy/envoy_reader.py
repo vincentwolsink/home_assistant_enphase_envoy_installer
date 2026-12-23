@@ -699,7 +699,22 @@ class EnvoyMetered(EnvoyStandard):
     )
     _consumption_ct = "endpoint_production_json.consumption[?(@.measurementType == 'total-consumption' and @.activeCount > 0)]"
     _net_consumption_ct = "endpoint_production_json.consumption[?(@.measurementType == 'net-consumption' and @.activeCount > 0)]"
-    voltage_value = _production_ct + ".rmsVoltage"
+
+    # Every CT measures the same grid voltage, so read it from the production
+    # CT when present, otherwise from a consumption CT (e.g. when the
+    # production meter is disabled).
+    _voltage_cts = (_production_ct, _net_consumption_ct, _consumption_ct)
+    voltage_value: ClassVar[list] = [f"{ct}.rmsVoltage" for ct in _voltage_cts]
+
+
+# Per-phase voltage with the same fallback. Set on the class itself and not in
+# __new__, so EnvoyMeteredWithCT's own (production report) paths keep priority.
+for _i, _phase in enumerate(["l1", "l2", "l3"]):
+    setattr(
+        EnvoyMetered,
+        f"voltage_{_phase}_value",
+        [f"{ct}.lines[{_i}].rmsVoltage" for ct in EnvoyMetered._voltage_cts],
+    )
 
 
 class EnvoyMeteredWithCT(EnvoyMetered):
