@@ -1,4 +1,4 @@
-# Enphase Envoy Installer
+# Enphase Envoy (Installer token) GP013
 
 [![GitHub Release][releases-shield]][releases]
 [![Maintainer][maintainer-shield]][maintainer]

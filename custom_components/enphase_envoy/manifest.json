@@ -1,6 +1,6 @@
 {
   "domain": "enphase_envoy",
-  "name": "Enphase Envoy (Installer)",
+  "name": "Enphase Envoy (Installer token) GP013",
   "codeowners": ["@vincentwolsink", "@mnederlof"],
   "config_flow": true,
   "dependencies": ["zeroconf"],
