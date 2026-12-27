@@ -86,12 +86,22 @@
         "profile": {
           "name": "Profile",
           "description": "Grid profile ID"
+        },
+        "config_entry_id": {
+          "name": "Envoy",
+          "description": "The Envoy to use. Only needed when several Envoys are configured."
         }
       }
     },
     "get_grid_profiles": {
       "name": "Get grid profiles",
-      "description": "Get currently selected and all available profiles."
+      "description": "Get currently selected and all available profiles.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Envoy",
+          "description": "The Envoy to use. Only needed when several Envoys are configured."
+        }
+      }
     },
     "upload_grid_profile": {
       "name": "Upload grid profile",
@@ -100,6 +110,10 @@
         "file": {
           "name": "File",
           "description": "Path to the grid profile package file"
+        },
+        "config_entry_id": {
+          "name": "Envoy",
+          "description": "The Envoy to use. Only needed when several Envoys are configured."
         }
       }
     },
@@ -118,12 +132,22 @@
         "export_limit": {
           "name": "Export Limit",
           "description": "Create an Export Limit by setting True (Default) or a Production Limit by setting False"
+        },
+        "config_entry_id": {
+          "name": "Envoy",
+          "description": "The Envoy to use. Only needed when several Envoys are configured."
         }
       }
     },
     "disable_dpel": {
       "name": "Disable DPEL",
-      "description": "Disable DPEL (Dynamic Power Export Limit)"
+      "description": "Disable DPEL (Dynamic Power Export Limit)",
+      "fields": {
+        "config_entry_id": {
+          "name": "Envoy",
+          "description": "The Envoy to use. Only needed when several Envoys are configured."
+        }
+      }
     }
   }
 }

@@ -17,6 +17,9 @@ ENVOY_ENDPOINTS = {
         "cache": 0,
         "installer_required": True,
         "optional": True,
+        # The DPEL controls fall back to the last known settings, so a failing
+        # endpoint must not abort the update of all other entities.
+        "critical": False,
     },
     # Production/consumption endpoints
     "production_json": {

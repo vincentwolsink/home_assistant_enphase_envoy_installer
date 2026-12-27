@@ -7,7 +7,6 @@ import copy
 import logging
 from datetime import timedelta
 
-import async_timeout
 import httpx
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
@@ -22,14 +21,13 @@ from homeassistant.core import (
     CoreState,
     Event,
     HomeAssistant,
-    ServiceCall,
-    ServiceResponse,
-    SupportsResponse,
     callback,
 )
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.typing import ConfigType
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import Throttle
 
@@ -56,8 +54,17 @@ from .envoy_reader import (
     ManualTokenError,
     StreamData,
 )
+from .services import async_setup_services
 
 _LOGGER = logging.getLogger(__name__)
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Set up the actions of the integration."""
+    async_setup_services(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -115,7 +122,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async def async_update_data():
         """Fetch data from API endpoint."""
         data = {}
-        async with async_timeout.timeout(
+        async with asyncio.timeout(
             options.get("getdata_timeout", DEFAULT_GETDATA_TIMEOUT)
         ):
             try:
@@ -134,6 +141,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator = DataUpdateCoordinator(
         hass,
         _LOGGER,
+        config_entry=entry,
         name=f"envoy {name}",
         update_method=async_update_data,
         update_interval=timedelta(
@@ -185,57 +193,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         seconds=options.get(
             "realtime_update_throttle", DEFAULT_REALTIME_UPDATE_THROTTLE
         ),
-    )
-
-    async def async_enable_dpel(call: ServiceCall):
-        await envoy_reader.enable_dpel(
-            watt=call.data.get("watt"),
-            slew=call.data.get("slew_rate"),
-            export_limit=call.data.get("export_limit", True),
-        )
-        await coordinator.async_request_refresh()
-
-    hass.services.async_register(DOMAIN, "enable_dpel", async_enable_dpel)
-
-    async def async_disable_dpel(call: ServiceCall):
-        await envoy_reader.disable_dpel()
-        await coordinator.async_request_refresh()
-
-    hass.services.async_register(DOMAIN, "disable_dpel", async_disable_dpel)
-
-    async def get_grid_profiles(call: ServiceCall) -> ServiceResponse:
-        return {
-            "selected_profile": coordinator.data.get("grid_profile"),
-            "available_profiles": [
-                k["profile_id"] for k in coordinator.data.get("grid_profiles_available")
-            ],
-        }
-
-    hass.services.async_register(
-        DOMAIN,
-        "get_grid_profiles",
-        get_grid_profiles,
-        supports_response=SupportsResponse.ONLY,
-    )
-
-    async def set_grid_profile(call: ServiceCall):
-        await envoy_reader.set_grid_profile(call.data["profile"])
-        await coordinator.async_request_refresh()
-
-    hass.services.async_register(
-        DOMAIN,
-        "set_grid_profile",
-        set_grid_profile,
-    )
-
-    async def upload_grid_profile(call: ServiceCall):
-        await envoy_reader.upload_grid_profile(call.data["file"])
-        await coordinator.async_request_refresh()
-
-    hass.services.async_register(
-        DOMAIN,
-        "upload_grid_profile",
-        upload_grid_profile,
     )
 
     @Throttle(time_between_realtime_updates)

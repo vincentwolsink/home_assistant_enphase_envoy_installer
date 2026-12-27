@@ -1,4 +1,10 @@
 get_grid_profiles:
+  fields:
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: enphase_envoy
 set_grid_profile:
   fields:
     profile:
@@ -6,6 +12,11 @@ set_grid_profile:
       example: "EN 50549-1:2019 RfG E02 Netherlands:1.2.4"
       selector:
         text:
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: enphase_envoy
 upload_grid_profile:
   fields:
     file:
@@ -13,6 +24,11 @@ upload_grid_profile:
       example: "/share/grid_profiles/64d31e5868ac391817b21af1"
       selector:
         text:
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: enphase_envoy
 enable_dpel:
   fields:
     watt:
@@ -20,14 +36,31 @@ enable_dpel:
       required: true
       selector:
         number:
+          min: 0
+          mode: box
+          unit_of_measurement: W
     slew_rate:
       example: 50
       required: false
       selector:
         number:
+          min: 1
+          mode: box
+          unit_of_measurement: W/s
     export_limit:
       example: true
       required: false
       selector:
         boolean:
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: enphase_envoy
 disable_dpel:
+  fields:
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: enphase_envoy

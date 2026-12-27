@@ -21,7 +21,7 @@ Features:
 - Configurable polling interval.
 - Negative production reading correction (optional).
 - Service call to retrieve and set and upload grid profile.
-- Service call to enable/disable DPEL.
+- Service call and entities to enable/disable and configure DPEL (see [DPEL](#dpel)).
 - Lifetime production correction (optional).
 
 ## Screenshots
@@ -63,7 +63,7 @@ iguration.
 |Envoy xxx Current Voltage L1|sensor.envoy_xxx_current_voltage_l1|V|
 |Envoy xxx Current Voltage L2|sensor.envoy_xxx_current_voltage_l2|V|
 |Envoy xxx Current Voltage L3|sensor.envoy_xxx_current_voltage_l3|V|
-|Envoy xxx DPEL|switch.envoy_xxx_dpel_enabled|On / Off|
+|Envoy xxx DPEL|switch.envoy_xxx_dpel|On / Off|
 |Envoy xxx DPEL Limit|number.envoy_xxx_dpel_limit|W|
 |Envoy xxx DPEL Mode|select.envoy_xxx_dpel_mode|Production / Export|
 |Envoy xxx Frequency L1 ¹|sensor.envoy_xxx_frequency_l1|Hz|
@@ -110,6 +110,14 @@ iguration.
 |Envoy xxx Today's Energy Production L1|sensor.envoy_xxx_today_s_energy_production_l1|Wh|
 |Envoy xxx Today's Energy Production L2|sensor.envoy_xxx_today_s_energy_production_l2|Wh|
 |Envoy xxx Today's Energy Production L3|sensor.envoy_xxx_today_s_energy_production_l3|Wh|
+
+#### DPEL
+The DPEL switch, limit and mode are available on every metered Envoy with a production CT, also when the Envoy never reported any DPEL settings. In that case they show the last settings that were sent, marked as [assumed state](https://www.home-assistant.io/blog/2016/02/12/classifying-the-internet-of-things/). As soon as the Envoy reports the settings, those are shown instead.
+
+Every change sends the complete set of DPEL settings to the Envoy, and raises an error when the Envoy does not accept it. The switch and the `enphase_envoy.enable_dpel` / `enphase_envoy.disable_dpel` actions do the same; the switch uses the current limit, mode and slew rate.
+
+> [!WARNING]
+> Until a limit and mode have been set, these are 0 W and `Production`: turning the switch on then stops the solar production. Set the limit and mode first.
 
 ### Inverter
 |Entity name|Entity ID|Unit|

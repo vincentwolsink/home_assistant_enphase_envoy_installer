@@ -15,6 +15,8 @@ from .const import (
     STORAGE_MODE_SELECT,
     STORAGE_MODES,
 )
+from .entity import EnvoyDpelEntityMixin
+from .helpers import envoy_command_errors
 
 
 async def async_setup_entry(
@@ -123,16 +125,12 @@ class EnvoyStorageModeSelectEntity(EnvoySelectEntity):
 
     async def async_select_option(self, option: str) -> None:
         """Change the selected option."""
-        await self.reader.set_storage("mode", option)
+        with envoy_command_errors():
+            await self.reader.set_storage("mode", option)
         await self.coordinator.async_request_refresh()
 
 
-class EnvoyDpelModeSelectEntity(EnvoySelectEntity):
-    @property
-    def available(self) -> bool:
-        """The DPEL endpoint is only readable with an installer token."""
-        return super().available and self.reader.endpoint_dpel is not None
-
+class EnvoyDpelModeSelectEntity(EnvoyDpelEntityMixin, EnvoySelectEntity):
     @property
     def current_option(self) -> str:
         """Return the status of the requested attribute."""
@@ -144,5 +142,4 @@ class EnvoyDpelModeSelectEntity(EnvoySelectEntity):
 
     async def async_select_option(self, option: str) -> None:
         """Change the selected option."""
-        await self.reader.set_dpel(export_limit=option == "Export")
-        await self.coordinator.async_request_refresh()
+        await self._async_set_dpel(export_limit=option == "Export")

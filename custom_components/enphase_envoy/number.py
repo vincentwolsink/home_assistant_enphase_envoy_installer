@@ -14,6 +14,8 @@ from .const import (
     READER,
     STORAGE_RESERVE_SOC_NUMBER,
 )
+from .entity import EnvoyDpelEntityMixin
+from .helpers import envoy_command_errors
 
 
 async def async_setup_entry(
@@ -132,7 +134,8 @@ class EnvoyPvLimitEntity(EnvoyNumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         """Update the current value."""
-        await self.reader.set_pvlimit(pct=value)
+        with envoy_command_errors():
+            await self.reader.set_pvlimit(pct=value)
         await self.coordinator.async_request_refresh()
 
 
@@ -144,16 +147,12 @@ class EnvoyStorageReservedSocEntity(EnvoyNumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         """Update the current value."""
-        await self.reader.set_storage("reserved_soc", value)
+        with envoy_command_errors():
+            await self.reader.set_storage("reserved_soc", value)
         await self.coordinator.async_request_refresh()
 
 
-class EnvoyDpelLimitEntity(EnvoyNumberEntity):
-    @property
-    def available(self) -> bool:
-        """The DPEL endpoint is only readable with an installer token."""
-        return super().available and self.reader.endpoint_dpel is not None
-
+class EnvoyDpelLimitEntity(EnvoyDpelEntityMixin, EnvoyNumberEntity):
     @property
     def native_value(self) -> int:
         """Return the status of the requested attribute."""
@@ -161,5 +160,4 @@ class EnvoyDpelLimitEntity(EnvoyNumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         """Update the current value."""
-        await self.reader.set_dpel(watt=round(value))
-        await self.coordinator.async_request_refresh()
+        await self._async_set_dpel(watt=round(value))

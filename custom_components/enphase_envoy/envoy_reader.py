@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import time
+from functools import cache
 from json.decoder import JSONDecodeError
 from typing import ClassVar
 
@@ -44,7 +45,24 @@ MAX_ENDPOINT_FAILURES = 3
 # Retry interval for the background token refresh loop when a refresh fails.
 TOKEN_REFRESH_RETRY_SECONDS = 60
 
+# DPEL settings that are used until the Envoy reported a value, or until a
+# value was sent to it. The slew rate default depends on the installed capacity.
+DPEL_DEFAULTS = {
+    "enable": False,
+    "export_limit": False,
+    "limit_value_W": 0.0,
+    "slew_rate": None,
+    "enable_dynamic_limiting": False,
+}
+
 _LOGGER = logging.getLogger(__name__)
+
+
+# The set of paths is small and fixed, while parsing an expression is far more
+# expensive than evaluating it. JSONPath resets its state on every parse() call.
+@cache
+def compile_jsonpath(path):
+    return JSONPath(path)
 
 
 def parse_devstatus(data):
@@ -142,7 +160,7 @@ def parse_devicedata(data):
 
             device_data = {}
             for field, path in dataset.items():
-                result = JSONPath(path).parse(device)
+                result = compile_jsonpath(path).parse(device)
                 if result:
                     value = result[0]
                     _LOGGER.debug(f"Found device data field {field}: {value}")
@@ -440,7 +458,7 @@ class EnvoyData:
     def _resolve_path(self, path, default=None):
         _LOGGER.debug("Resolving jsonpath %s", path)
 
-        result = JSONPath(path).parse(self.data)
+        result = compile_jsonpath(path).parse(self.data)
         if not result:
             _LOGGER.debug("the configured path %s did not return anything!", path)
             return default
@@ -467,7 +485,7 @@ class EnvoyData:
 
     def get(self, name):
         result = None
-        if (attr := f"{name}_value") in dir(self):
+        if hasattr(type(self), attr := f"{name}_value"):
             paths = getattr(self, attr)
             if isinstance(paths, (list, tuple)):
                 # Ordered fallback candidates: first path that resolves
@@ -796,32 +814,15 @@ class EnvoyMeteredWithCT(EnvoyMetered):
 
     @envoy_property(required_endpoint="endpoint_dpel")
     def dpel_enabled(self):
-        # The Envoy only reports the DPEL settings once DPEL has been
-        # enabled, so a missing value means DPEL is not enabled.
-        value = self._resolve_path("endpoint_dpel.dynamic_pel_settings.enable")
-        return bool(value)
+        return bool(self.reader.dpel_settings["enable"])
 
     @envoy_property(required_endpoint="endpoint_dpel")
     def dpel_limit(self):
-        # When DPEL is disabled the Envoy may omit limit_value_W from the
-        # payload, so keep the last known value (or 0 as a safe default)
-        # to keep the entity available for configuration.
-        value = self._resolve_path("endpoint_dpel.dynamic_pel_settings.limit_value_W")
-        if value is not None:
-            self._last_dpel_limit = value
-        return value if value is not None else getattr(self, "_last_dpel_limit", 0.0)
+        return self.reader.dpel_settings["limit_value_W"]
 
     @envoy_property(required_endpoint="endpoint_dpel")
     def dpel_mode(self):
-        # Same caching as dpel_limit: export_limit may be missing when DPEL
-        # is disabled, so fall back to the last known mode.
-        export_limit = self._resolve_path(
-            "endpoint_dpel.dynamic_pel_settings.export_limit"
-        )
-        if export_limit is not None:
-            self._last_dpel_mode = "Export" if export_limit else "Production"
-            return self._last_dpel_mode
-        return getattr(self, "_last_dpel_mode", "Production")
+        return "Export" if self.reader.dpel_settings["export_limit"] else "Production"
 
 
 class EnvoyReader:
@@ -908,8 +909,18 @@ class EnvoyReader:
         self._store_data = {}
         self._store_update_pending = False
 
+        # A DPEL change is a read-modify-write of all settings, so changes
+        # must not overlap.
+        self._dpel_lock = asyncio.Lock()
+
     def register_url(
-        self, attr, url, cache=10, installer_required=False, optional=False
+        self,
+        attr,
+        url,
+        cache=10,
+        installer_required=False,
+        optional=False,
+        critical=True,
     ):
         self.uri_registry[attr] = {
             "url": url,
@@ -917,6 +928,7 @@ class EnvoyReader:
             "last_fetch": 0,
             "installer_required": installer_required,
             "optional": optional,
+            "critical": critical,
             "failures": 0,
         }
         setattr(self, attr, None)
@@ -994,14 +1006,7 @@ class EnvoyReader:
                 return resp
 
             _LOGGER.debug("Received 401 from Envoy; refreshing auth and retrying")
-            # Serialize with other authentication flows, so we never refresh
-            # token/cookies concurrently.
-            async with self._auth_lock:
-                # The current session was rejected; force a new one, falling
-                # back to a fresh enphase token when it can't be restored.
-                could_refresh_cookies = await self._refresh_token_cookies(force=True)
-                if not could_refresh_cookies:
-                    await self._get_enphase_token()
+            await self._renew_session()
 
             _LOGGER.debug(
                 "HTTP GET Attempt #2: %s %s",
@@ -1018,6 +1023,43 @@ class EnvoyReader:
                 )
                 _LOGGER.debug("Fetched from %s: %s: %s", url, resp, resp.text)
                 return resp
+
+    async def _renew_session(self):
+        """Replace a session that was rejected by the Envoy.
+
+        Serialized with the other authentication flows, so the token and
+        cookies are never refreshed concurrently.
+        """
+        async with self._auth_lock:
+            # Fall back to a fresh enphase token when the session can't be
+            # restored with the current one.
+            if not await self._refresh_token_cookies(force=True):
+                await self._get_enphase_token()
+
+    async def _async_write(self, send, url, **kwargs):
+        """Change a setting on the Envoy, and raise when it was not accepted.
+
+        :param send: self._async_post or self._async_put
+        """
+        resp = await send(url, **kwargs)
+        if resp.status_code == 401:
+            _LOGGER.debug("Received 401 from Envoy; refreshing auth and retrying")
+            await self._renew_session()
+            resp = await send(url, **kwargs)
+
+        if not 200 <= resp.status_code < 300:
+            raise EnvoyError(
+                f"The Envoy did not accept the change on {url}: "
+                f"HTTP {resp.status_code} {resp.text[:200]}".rstrip()
+            )
+        return resp
+
+    def _require_endpoint(self, endpoint):
+        """Raise when a setting is not available on this Envoy or account."""
+        if getattr(self, endpoint) is None:
+            raise EnvoyError(
+                f"{endpoint} is not available on this Envoy or with this account"
+            )
 
     async def _async_post(self, url, data=None, **kwargs):
         _LOGGER.debug("HTTP POST Attempt: %s", url)
@@ -1275,14 +1317,12 @@ class EnvoyReader:
         the stream loop will simply retry and report again if it keeps
         failing.
         """
-        async with self._auth_lock:
-            # Intentionally broad: a background recovery path must not take
-            # down the stream loop with an unexpected error.
-            try:
-                if not await self._refresh_token_cookies(force=True):
-                    await self._get_enphase_token()
-            except Exception as e:  # noqa: BLE001
-                _LOGGER.error("Stream re-authentication failed: %s", e)
+        # Intentionally broad: a background recovery path must not take
+        # down the stream loop with an unexpected error.
+        try:
+            await self._renew_session()
+        except Exception as e:  # noqa: BLE001
+            _LOGGER.error("Stream re-authentication failed: %s", e)
 
     async def init_authentication(self):
         # Serialize authentication: the realtime stream task, the update
@@ -1492,16 +1532,16 @@ class EnvoyReader:
             endpoint_settings = self.uri_registry.get(endpoint)
 
             _LOGGER.debug("VALIDATING ENDPOINT %s", endpoint)
+            if endpoint_settings is None:
+                _LOGGER.error("No settings found for uri %s", endpoint)
+                continue
+
             if endpoint_settings["optional"] and endpoint in self.disabled_endpoints:
                 _LOGGER.debug(
                     "Skipping update of disabled %s: %s",
                     endpoint,
                     endpoint_settings["url"],
                 )
-                continue
-
-            if endpoint_settings is None:
-                _LOGGER.error(f"No settings found for uri {endpoint}")
                 continue
 
             if endpoint_settings["installer_required"] and (
@@ -1542,6 +1582,21 @@ class EnvoyReader:
                             "Error updating endpoint %s (%s), keeping previous value: %s",
                             endpoint,
                             endpoint_settings["url"],
+                            err,
+                        )
+                        continue
+
+                    if not endpoint_settings["critical"]:
+                        # The values of this endpoint do not depend on a
+                        # successful fetch, so the other entities must not
+                        # suffer from it. Report it once.
+                        _LOGGER.log(
+                            logging.WARNING
+                            if failures == MAX_ENDPOINT_FAILURES
+                            else logging.DEBUG,
+                            "Endpoint %s failed %s times in a row, continuing without it: %s",
+                            endpoint,
+                            failures,
                             err,
                         )
                         continue
@@ -1739,14 +1794,16 @@ class EnvoyReader:
         return self.process_production_value(self.data.get("production_l3"))
 
     async def set_production_power(self, power_on):
-        if self.endpoint_production_power is not None:
-            formatted_url = ENVOY_ENDPOINTS["production_power"]["url"].format(self.host)
-            power_forced_off = 0 if power_on else 1
-            await self._async_put(
-                formatted_url, data={"length": 1, "arr": [power_forced_off]}
-            )
-            # Make sure the next poll will update the endpoint.
-            self._clear_endpoint_cache("endpoint_production_power")
+        self._require_endpoint("endpoint_production_power")
+        formatted_url = ENVOY_ENDPOINTS["production_power"]["url"].format(self.host)
+        power_forced_off = 0 if power_on else 1
+        await self._async_write(
+            self._async_put,
+            formatted_url,
+            data={"length": 1, "arr": [power_forced_off]},
+        )
+        # Make sure the next poll will update the endpoint.
+        self._clear_endpoint_cache("endpoint_production_power")
 
     async def _fetch_inverter_power(self, serial_number, ctrl_eid):
         """Fetch the power mode of a single microinverter."""
@@ -1814,8 +1871,10 @@ class EnvoyReader:
 
         formatted_url = ENDPOINT_URL_MOD_POWER.format(self.host, inverter["ctrl_eid"])
         power_forced_off = 0 if power_on else 1
-        await self._async_put(
-            formatted_url, data={"length": 1, "arr": [power_forced_off]}
+        await self._async_write(
+            self._async_put,
+            formatted_url,
+            data={"length": 1, "arr": [power_forced_off]},
         )
 
         # Update the state right away, so the switch reflects the change
@@ -1840,53 +1899,105 @@ class EnvoyReader:
             return round(total_capacity * 0.005)
         return 100
 
+    @property
+    def _reported_dpel_settings(self):
+        """The DPEL settings the Envoy reports; empty when it reports none."""
+        payload = self.data.data.get("endpoint_dpel")
+        settings = (
+            payload.get("dynamic_pel_settings") if isinstance(payload, dict) else None
+        )
+        if not isinstance(settings, dict):
+            return {}
+        return {
+            key: settings[key] for key in DPEL_DEFAULTS if settings.get(key) is not None
+        }
+
+    @property
+    def dpel_is_assumed(self):
+        """True when the DPEL state is not confirmed by the Envoy.
+
+        The endpoint may never report the settings: it needs an installer
+        token, it can be disabled in the options, and the Envoy itself leaves
+        the settings out until DPEL has been configured.
+        """
+        response = self.endpoint_dpel
+        return (
+            "enable" not in self._reported_dpel_settings
+            or (response is not None and response.status_code != 200)
+            or self.uri_registry["endpoint_dpel"]["failures"] >= MAX_ENDPOINT_FAILURES
+        )
+
+    @property
+    def dpel_settings(self):
+        """The current DPEL settings.
+
+        A value reported by the Envoy wins, then the last known value, then
+        the default. The last known values are kept in the store, so they
+        survive a restart. "enable" is only remembered as long as the Envoy
+        does not report it: once it did, a missing value means disabled.
+        """
+        reported = self._reported_dpel_settings
+        known = self._store_data.get("dpel", {})
+        updated = {**known, **reported}
+        if "enable" in reported:
+            del updated["enable"]
+        if updated != known:
+            self._store_data["dpel"] = updated
+            self._store_update_pending = True
+
+        return {**DPEL_DEFAULTS, **updated, **reported}
+
     async def set_dpel(self, enable=None, watt=None, slew=None, export_limit=None):
         """Set DPEL settings, always posting the full dynamic_pel_settings dict.
 
         Only the provided fields change; the others keep their current value
-        (or their default when no value is known yet).
+        (or their default when no value is known yet). The change is always
+        sent, also when the Envoy never reported any DPEL settings.
         """
-        if self.endpoint_dpel is None:
-            return
+        async with self._dpel_lock:
+            settings = self.dpel_settings
+            if enable is not None:
+                settings["enable"] = enable
+            if export_limit is not None:
+                settings["export_limit"] = export_limit
+            if watt is not None:
+                settings["limit_value_W"] = watt
+            if slew is not None:
+                settings["slew_rate"] = slew
 
-        formatted_url = ENVOY_ENDPOINTS["dpel"]["url"].format(self.host)
-        current = (
-            self.data.data.get("endpoint_dpel", {}).get("dynamic_pel_settings", {})
-            or {}
-        )
-        dynamic_pel_settings = {
-            "enable": (
-                bool(enable)
-                if enable is not None
-                else bool(current.get("enable", False))
-            ),
-            "export_limit": (
-                bool(export_limit)
-                if export_limit is not None
-                else bool(current.get("export_limit", False))
-            ),
-            "limit_value_W": (
-                float(watt)
-                if watt is not None
-                else float(current.get("limit_value_W", 0))
-            ),
-            "slew_rate": (
-                float(slew)
-                if slew is not None
-                else float(current.get("slew_rate") or self.default_dpel_slew_rate())
-            ),
-            "enable_dynamic_limiting": current.get("enable_dynamic_limiting", False),
-        }
-        dpel_json = json.dumps(
-            {
-                "dynamic_pel_settings": dynamic_pel_settings,
-                "filename": "site_settings",
-                "version": "00.00.01",
+            settings = {
+                "enable": bool(settings["enable"]),
+                "export_limit": bool(settings["export_limit"]),
+                "limit_value_W": float(settings["limit_value_W"]),
+                "slew_rate": float(
+                    settings["slew_rate"] or self.default_dpel_slew_rate()
+                ),
+                "enable_dynamic_limiting": settings["enable_dynamic_limiting"],
             }
-        )
-        resp = await self._async_post(formatted_url, data=dpel_json)
-        # Make sure the next poll will update the endpoint.
-        self._clear_endpoint_cache("endpoint_dpel")
+            resp = await self._async_write(
+                self._async_post,
+                ENVOY_ENDPOINTS["dpel"]["url"].format(self.host),
+                data=json.dumps(
+                    {
+                        "dynamic_pel_settings": settings,
+                        "filename": "site_settings",
+                        "version": "00.00.01",
+                    }
+                ),
+            )
+
+            # Apply the accepted settings right away, so a next change builds
+            # on them instead of on the values of the last poll.
+            if "enable" in self._reported_dpel_settings:
+                self.data.data["endpoint_dpel"] = {"dynamic_pel_settings": settings}
+            else:
+                self._store_data["dpel"] = settings
+                self._store_update_pending = True
+
+            # Make sure the next poll will update the endpoint.
+            self._clear_endpoint_cache("endpoint_dpel")
+
+        await self._sync_store()
         return resp
 
     async def enable_dpel(self, watt, slew=None, export_limit=True):
@@ -1898,12 +2009,12 @@ class EnvoyReader:
         await self.set_dpel(enable=False)
 
     async def set_grid_profile(self, profile_id):
-        if self.endpoint_installer_agf is not None:
-            formatted_url = ENDPOINT_URL_INSTALLER_AGF_SET_PROFILE.format(self.host)
-            resp = await self._async_put(
-                formatted_url, data={"selected_profile": profile_id}
-            )
-
+        self._require_endpoint("endpoint_installer_agf")
+        resp = await self._async_write(
+            self._async_put,
+            ENDPOINT_URL_INSTALLER_AGF_SET_PROFILE.format(self.host),
+            data={"selected_profile": profile_id},
+        )
         if "accepted" not in resp.text:
             raise EnvoyError(
                 f"Failed setting grid profile: {resp.json().get('message')} - {resp.json().get('reason')}"
@@ -1913,27 +2024,35 @@ class EnvoyReader:
         return resp
 
     async def upload_grid_profile(self, file):
-        if self.endpoint_installer_agf is not None:
-            formatted_url = ENDPOINT_URL_INSTALLER_AGF_UPLOAD_PROFILE.format(self.host)
-            loop = asyncio.get_running_loop()
-            content = await loop.run_in_executor(None, read_file_as_bytes, file)
-            resp = await self._async_post(formatted_url, files={"file": content})
-            message = resp.json().get("message")
-            if message != "success":
-                raise EnvoyError(f"Failed uploading grid profile: {message}")
+        self._require_endpoint("endpoint_installer_agf")
+        loop = asyncio.get_running_loop()
+        content = await loop.run_in_executor(None, read_file_as_bytes, file)
+        resp = await self._async_write(
+            self._async_post,
+            ENDPOINT_URL_INSTALLER_AGF_UPLOAD_PROFILE.format(self.host),
+            files={"file": content},
+        )
+        message = resp.json().get("message")
+        if message != "success":
+            raise EnvoyError(f"Failed uploading grid profile: {message}")
 
         self._clear_endpoint_cache("endpoint_installer_agf")
         return resp
 
     async def set_storage(self, storage_key, storage_value):
-        if self.endpoint_admin_tariff is not None:
-            formatted_url = ENVOY_ENDPOINTS["admin_tariff"]["url"].format(self.host)
-            tariff = self.data.get("tariff")
-            tariff["storage_settings"][storage_key] = storage_value
+        self._require_endpoint("endpoint_admin_tariff")
+        # Change a copy, so a rejected change does not show up as the current
+        # state.
+        tariff = copy.deepcopy(self.data.get("tariff"))
+        tariff["storage_settings"][storage_key] = storage_value
 
-            await self._async_put(formatted_url, data={"tariff": tariff})
-            # Make sure the next poll will update the endpoint.
-            self._clear_endpoint_cache("endpoint_admin_tariff")
+        await self._async_write(
+            self._async_put,
+            ENVOY_ENDPOINTS["admin_tariff"]["url"].format(self.host),
+            data={"tariff": tariff},
+        )
+        # Make sure the next poll will update the endpoint.
+        self._clear_endpoint_cache("endpoint_admin_tariff")
 
     async def set_pvlimit(self, enable=None, pct=None):
         """Set PV limit, POSTing both enable and percentage in one request.
@@ -1942,9 +2061,7 @@ class EnvoyReader:
         always sent: the given value for the changed setting and the last
         known value (or its default) for the other.
         """
-        if self.endpoint_pvlimit is None:
-            return
-
+        self._require_endpoint("endpoint_pvlimit")
         formatted_url = ENVOY_ENDPOINTS["pvlimit"]["url"].format(self.host)
         current_enable = self.data.get("pvlimit_enable")
         current_pct = self.data.get("pvlimit_pct")
@@ -1956,7 +2073,7 @@ class EnvoyReader:
             data["enable"] = bool(enable)
         if pct is not None:
             data["pv_limit_pct"] = int(pct)
-        resp = await self._async_post(formatted_url, json=data)
+        resp = await self._async_write(self._async_post, formatted_url, json=data)
         # Make sure the next poll will update the endpoint.
         self._clear_endpoint_cache("endpoint_pvlimit")
         return resp

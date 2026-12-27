@@ -674,7 +674,7 @@ class TestSetDpel:
     @pytest.mark.asyncio
     async def test_set_dpel_watt_keeps_current_values(self):
         r = self._setup()
-        r._async_post = AsyncMock()
+        r._async_post = AsyncMock(return_value=httpx.Response(200))
 
         await r.set_dpel(watt=1000)
 
@@ -694,7 +694,7 @@ class TestSetDpel:
     async def test_set_dpel_uses_defaults_when_data_missing(self):
         r = self._setup()
         r.data.data = {}
-        r._async_post = AsyncMock()
+        r._async_post = AsyncMock(return_value=httpx.Response(200))
 
         await r.set_dpel(enable=True, watt=500)
 
@@ -710,7 +710,7 @@ class TestSetDpel:
     @pytest.mark.asyncio
     async def test_set_dpel_clears_endpoint_cache(self):
         r = self._setup()
-        r._async_post = AsyncMock()
+        r._async_post = AsyncMock(return_value=httpx.Response(200))
         r.uri_registry["endpoint_dpel"]["last_fetch"] = 1234
 
         await r.set_dpel(enable=False)
@@ -720,7 +720,7 @@ class TestSetDpel:
     @pytest.mark.asyncio
     async def test_enable_dpel(self):
         r = self._setup()
-        r._async_post = AsyncMock()
+        r._async_post = AsyncMock(return_value=httpx.Response(200))
 
         await r.enable_dpel(watt=200, slew=100, export_limit=False)
 
@@ -735,7 +735,7 @@ class TestSetDpel:
     async def test_enable_dpel_uses_default_slew_rate(self):
         r = self._setup()
         r.data.data = {}
-        r._async_post = AsyncMock()
+        r._async_post = AsyncMock(return_value=httpx.Response(200))
 
         await r.enable_dpel(watt=200, export_limit=False)
 
@@ -758,12 +758,179 @@ class TestSetDpel:
     @pytest.mark.asyncio
     async def test_disable_dpel(self):
         r = self._setup()
-        r._async_post = AsyncMock()
+        r._async_post = AsyncMock(return_value=httpx.Response(200))
 
         await r.disable_dpel()
 
         payload = json.loads(r._async_post.call_args.kwargs["data"])
         assert payload["dynamic_pel_settings"]["enable"] is False
+
+
+class TestDpelNeverReported:
+    """The DPEL controls work when the endpoint never reported anything."""
+
+    def _setup(self, store=None):
+        r = make_reader(token_type="installer")
+        r.data = EnvoyMeteredWithCT(r)
+        r._store = store
+        r._async_post = AsyncMock(return_value=httpx.Response(200))
+        assert r.endpoint_dpel is None
+        return r
+
+    @staticmethod
+    def _sent(r):
+        return json.loads(r._async_post.call_args.kwargs["data"])[
+            "dynamic_pel_settings"
+        ]
+
+    @staticmethod
+    def _report(r, payload, status=200):
+        r.endpoint_dpel = httpx.Response(
+            status, json=payload, request=httpx.Request("GET", "https://x/ivp/ss/dpel")
+        )
+        r.data.set_endpoint_data("endpoint_dpel", r.endpoint_dpel)
+
+    def test_defaults_are_assumed(self):
+        r = self._setup()
+        assert r.dpel_is_assumed is True
+        assert r.data.get("dpel_enabled") is False
+        assert r.data.get("dpel_limit") == 0.0
+        assert r.data.get("dpel_mode") == "Production"
+
+    @pytest.mark.asyncio
+    async def test_every_change_is_sent_and_builds_on_the_previous(self):
+        r = self._setup()
+
+        await r.set_dpel(watt=800)
+        await r.set_dpel(export_limit=True)
+        await r.set_dpel(slew=40)
+        await r.set_dpel(enable=True)
+
+        assert r._async_post.await_count == 4
+        assert self._sent(r) == {
+            "enable": True,
+            "export_limit": True,
+            "limit_value_W": 800.0,
+            "slew_rate": 40.0,
+            "enable_dynamic_limiting": False,
+        }
+        assert r.data.get("dpel_enabled") is True
+        assert r.data.get("dpel_limit") == 800.0
+        assert r.data.get("dpel_mode") == "Export"
+        assert r.dpel_is_assumed is True
+
+    @pytest.mark.asyncio
+    async def test_concurrent_changes_do_not_overwrite_each_other(self):
+        r = self._setup()
+
+        async def slow_post(*args, **kwargs):
+            await asyncio.sleep(0)
+            return httpx.Response(200)
+
+        r._async_post = AsyncMock(side_effect=slow_post)
+        await asyncio.gather(
+            r.set_dpel(enable=True), r.set_dpel(watt=800), r.set_dpel(export_limit=True)
+        )
+
+        sent = self._sent(r)
+        assert (sent["enable"], sent["limit_value_W"], sent["export_limit"]) == (
+            True,
+            800.0,
+            True,
+        )
+
+    @pytest.mark.asyncio
+    async def test_changes_build_on_each_other_when_reported(self):
+        # Without a poll in between the second change used to send the old limit
+        r = self._setup()
+        load_all(r)
+
+        await r.set_dpel(watt=800)
+        await r.set_dpel(export_limit=False)
+
+        assert self._sent(r)["limit_value_W"] == 800.0
+        assert r.dpel_is_assumed is False
+
+    @pytest.mark.asyncio
+    async def test_empty_or_failing_report_keeps_the_sent_state(self):
+        r = self._setup()
+        await r.set_dpel(enable=True, watt=800)
+
+        self._report(r, {"filename": "site_settings", "version": "00.00.01"})
+        assert r.data.get("dpel_enabled") is True
+        self._report(r, {}, status=404)
+        assert r.data.get("dpel_enabled") is True
+        assert r.data.get("dpel_limit") == 800.0
+        assert r.dpel_is_assumed is True
+
+    @pytest.mark.asyncio
+    async def test_report_wins_from_the_sent_state(self):
+        r = self._setup()
+        await r.set_dpel(enable=True, watt=800)
+
+        self._report(r, {"dynamic_pel_settings": {"enable": False}})
+
+        assert r.data.get("dpel_enabled") is False
+        assert r.data.get("dpel_limit") == 800.0
+        assert r.dpel_is_assumed is False
+
+        # The Envoy did report, so the earlier sent state must not come back.
+        self._report(r, {})
+        assert r.data.get("dpel_enabled") is False
+
+    @pytest.mark.asyncio
+    async def test_sent_state_survives_a_restart(self):
+        store = AsyncMock()
+        r = self._setup(store)
+        r._store_data = {"token": "abc"}
+        await r.set_dpel(enable=True, watt=800, export_limit=True)
+        saved = json.loads(json.dumps(store.async_save.call_args.args[0]))
+        assert saved["token"] == "abc"
+
+        store.async_load.return_value = saved
+        r = self._setup(store)
+        await r._sync_store(load=True)
+
+        assert r.data.get("dpel_enabled") is True
+        assert r.data.get("dpel_limit") == 800.0
+        assert r.data.get("dpel_mode") == "Export"
+
+    @pytest.mark.asyncio
+    async def test_refused_change_raises_and_keeps_the_state(self):
+        r = self._setup()
+        r._async_post = AsyncMock(return_value=httpx.Response(403))
+
+        with pytest.raises(EnvoyError, match="403"):
+            await r.set_dpel(enable=True, watt=800)
+
+        assert r.data.get("dpel_enabled") is False
+        assert r.data.get("dpel_limit") == 0.0
+
+    @pytest.mark.asyncio
+    async def test_expired_session_is_renewed_and_change_resent(self):
+        r = self._setup()
+        r._refresh_token_cookies = AsyncMock(return_value=True)
+        r._async_post = AsyncMock(
+            side_effect=[httpx.Response(401), httpx.Response(200)]
+        )
+
+        await r.set_dpel(enable=True)
+
+        r._refresh_token_cookies.assert_awaited_once_with(force=True)
+        assert r._async_post.await_count == 2
+        assert r.data.get("dpel_enabled") is True
+
+    @pytest.mark.asyncio
+    async def test_failing_endpoint_does_not_abort_the_update(self):
+        r = self._setup()
+        r.uri_registry["endpoint_dpel"]["critical"] = False
+        r._update_endpoint = AsyncMock(side_effect=httpx.ReadTimeout("timed out"))
+
+        for _ in range(5):
+            await r.update_endpoints(["endpoint_dpel"])
+
+        assert r.uri_registry["endpoint_dpel"]["failures"] == 5
+        assert r.dpel_is_assumed is True
 
 
 # ===========================================================================
@@ -781,7 +948,7 @@ class TestSetPvLimit:
     @pytest.mark.asyncio
     async def test_set_pvlimit_sends_both_values(self):
         r = self._setup()
-        r._async_post = AsyncMock()
+        r._async_post = AsyncMock(return_value=httpx.Response(200))
 
         await r.set_pvlimit(enable=True, pct=50)
 
@@ -793,7 +960,7 @@ class TestSetPvLimit:
     @pytest.mark.asyncio
     async def test_set_pvlimit_enable_keeps_current_pct(self):
         r = self._setup()
-        r._async_post = AsyncMock()
+        r._async_post = AsyncMock(return_value=httpx.Response(200))
 
         await r.set_pvlimit_enable(True)
 
@@ -803,7 +970,7 @@ class TestSetPvLimit:
     @pytest.mark.asyncio
     async def test_set_pvlimit_pct_keeps_current_enable(self):
         r = self._setup()
-        r._async_post = AsyncMock()
+        r._async_post = AsyncMock(return_value=httpx.Response(200))
 
         await r.set_pvlimit(pct=75)
 
@@ -813,7 +980,7 @@ class TestSetPvLimit:
     @pytest.mark.asyncio
     async def test_set_pvlimit_always_sends_both_keys(self):
         r = self._setup()
-        r._async_post = AsyncMock()
+        r._async_post = AsyncMock(return_value=httpx.Response(200))
 
         await r.set_pvlimit(enable=True)
 
@@ -824,7 +991,7 @@ class TestSetPvLimit:
     async def test_set_pvlimit_uses_defaults_when_data_missing(self):
         r = self._setup()
         r.data.data = {}
-        r._async_post = AsyncMock()
+        r._async_post = AsyncMock(return_value=httpx.Response(200))
 
         await r.set_pvlimit(enable=False)
 
@@ -839,7 +1006,7 @@ class TestSetPvLimit:
     @pytest.mark.asyncio
     async def test_set_pvlimit_clears_endpoint_cache(self):
         r = self._setup()
-        r._async_post = AsyncMock()
+        r._async_post = AsyncMock(return_value=httpx.Response(200))
         r.uri_registry["endpoint_pvlimit"]["last_fetch"] = 1234
 
         await r.set_pvlimit(enable=False, pct=10)
@@ -954,7 +1121,7 @@ class TestInverterPower:
                 "power_on": True,
             }
         }
-        r._async_put = AsyncMock()
+        r._async_put = AsyncMock(return_value=httpx.Response(200))
 
         await r.set_inverter_power("999999913010", False)
 
@@ -973,7 +1140,7 @@ class TestInverterPower:
                 "power_on": False,
             }
         }
-        r._async_put = AsyncMock()
+        r._async_put = AsyncMock(return_value=httpx.Response(200))
 
         await r.set_inverter_power("999999913010", True)
 
@@ -984,7 +1151,7 @@ class TestInverterPower:
     @pytest.mark.asyncio
     async def test_set_inverter_power_unknown_inverter(self):
         r = self._setup()
-        r._async_put = AsyncMock()
+        r._async_put = AsyncMock(return_value=httpx.Response(200))
 
         with pytest.raises(EnvoyError):
             await r.set_inverter_power("unknown", True)

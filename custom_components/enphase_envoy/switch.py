@@ -18,7 +18,8 @@ from .const import (
     SWITCHES,
     get_model_name,
 )
-from .helpers import via_device_kw
+from .entity import EnvoyDpelEntityMixin
+from .helpers import envoy_command_errors, via_device_kw
 
 
 async def async_setup_entry(
@@ -155,25 +156,29 @@ class EnvoySwitchEntity(CoordinatorEntity, SwitchEntity):
     async def async_turn_on(self, **kwargs):
         """Turn the entity on."""
         set_func = getattr(self.reader, f"set_{self.entity_description.key}")
-        await set_func(True)
+        with envoy_command_errors():
+            await set_func(True)
         await self.coordinator.async_request_refresh()
 
     async def async_turn_off(self, **kwargs):
         """Turn the entity off."""
         set_func = getattr(self.reader, f"set_{self.entity_description.key}")
-        await set_func(False)
+        with envoy_command_errors():
+            await set_func(False)
         await self.coordinator.async_request_refresh()
 
 
 class EnvoyStorageSwitchEntity(EnvoySwitchEntity):
     async def async_turn_on(self, **kwargs):
         """Turn the entity on."""
-        await self.reader.set_storage(self.entity_description.key[8:], True)
+        with envoy_command_errors():
+            await self.reader.set_storage(self.entity_description.key[8:], True)
         await self.coordinator.async_request_refresh()
 
     async def async_turn_off(self, **kwargs):
         """Turn the entity off."""
-        await self.reader.set_storage(self.entity_description.key[8:], False)
+        with envoy_command_errors():
+            await self.reader.set_storage(self.entity_description.key[8:], False)
         await self.coordinator.async_request_refresh()
 
 
@@ -252,16 +257,18 @@ class EnvoyInverterSwitchEntity(EnvoySwitchEntity):
 
     async def async_turn_on(self, **kwargs):
         """Turn the entity on."""
-        await self.reader.set_inverter_power(self._device_serial_number, True)
+        with envoy_command_errors():
+            await self.reader.set_inverter_power(self._device_serial_number, True)
         await self.coordinator.async_request_refresh()
 
     async def async_turn_off(self, **kwargs):
         """Turn the entity off."""
-        await self.reader.set_inverter_power(self._device_serial_number, False)
+        with envoy_command_errors():
+            await self.reader.set_inverter_power(self._device_serial_number, False)
         await self.coordinator.async_request_refresh()
 
 
-class EnvoyDpelSwitchEntity(CoordinatorEntity, SwitchEntity):
+class EnvoyDpelSwitchEntity(EnvoyDpelEntityMixin, CoordinatorEntity, SwitchEntity):
     def __init__(
         self,
         name,
@@ -317,20 +324,11 @@ class EnvoyDpelSwitchEntity(CoordinatorEntity, SwitchEntity):
         """Return the status of the requested attribute."""
         return self.coordinator.data.get("dpel_enabled")
 
-    @property
-    def available(self) -> bool:
-        """The DPEL endpoint is only readable with an installer token."""
-        return super().available and self.reader.endpoint_dpel is not None
-
     async def async_turn_on(self, **kwargs):
         """Turn the entity on."""
-        await self.reader.enable_dpel(
-            watt=self.coordinator.data.get("dpel_limit", 0) or 0,
-            export_limit=self.coordinator.data.get("dpel_mode") == "Export",
-        )
-        await self.coordinator.async_request_refresh()
+        # The limit, mode and slew rate keep their current value.
+        await self._async_set_dpel(enable=True)
 
     async def async_turn_off(self, **kwargs):
         """Turn the entity off."""
-        await self.reader.disable_dpel()
-        await self.coordinator.async_request_refresh()
+        await self._async_set_dpel(enable=False)

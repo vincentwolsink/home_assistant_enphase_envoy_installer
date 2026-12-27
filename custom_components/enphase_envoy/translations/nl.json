@@ -86,34 +86,68 @@
         "profile": {
           "name": "Profiel",
           "description": "Netwerkprofiel ID"
+        },
+        "config_entry_id": {
+          "name": "Envoy",
+          "description": "De Envoy die gebruikt moet worden. Alleen nodig als er meerdere Envoys zijn ingesteld."
         }
       }
     },
     "get_grid_profiles": {
       "name": "Haal netwerkprofielen op",
-      "description": "Haal huidige geselecteerde en alle beschikbare netwerkprofielen op."
-    }
-  },
-  "enable_dpel": {
-    "name": "DPEL Inschakelen ",
-    "description": "DPEL (Dynamic Power Export Limit) Inschakelen",
-    "fields": {
-      "watt": {
-        "name": "Watt",
-        "description": "Vermogen export limiet in watt"
-      },
-      "slew_rate": {
-        "name": "Slew rate",
-        "description": "Vermogen export limiet slew rate"
-      },
-      "export_limit": {
-        "name": "Export Limiet",
-        "description": "Stel een Export Limiet in bij True (standaard) of een Productie Limiet bij False"
+      "description": "Haal huidige geselecteerde en alle beschikbare netwerkprofielen op.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Envoy",
+          "description": "De Envoy die gebruikt moet worden. Alleen nodig als er meerdere Envoys zijn ingesteld."
+        }
+      }
+    },
+    "upload_grid_profile": {
+      "name": "Upload netwerkprofiel",
+      "description": "Upload een netwerkprofiel bestand naar de Envoy, zodat het gekozen kan worden.",
+      "fields": {
+        "file": {
+          "name": "Bestand",
+          "description": "Pad naar het netwerkprofiel bestand"
+        },
+        "config_entry_id": {
+          "name": "Envoy",
+          "description": "De Envoy die gebruikt moet worden. Alleen nodig als er meerdere Envoys zijn ingesteld."
+        }
+      }
+    },
+    "enable_dpel": {
+      "name": "DPEL Inschakelen",
+      "description": "DPEL (Dynamic Power Export Limit) Inschakelen",
+      "fields": {
+        "watt": {
+          "name": "Watt",
+          "description": "Vermogen export limiet in watt"
+        },
+        "slew_rate": {
+          "name": "Slew rate",
+          "description": "Vermogen export limiet slew rate"
+        },
+        "export_limit": {
+          "name": "Export Limiet",
+          "description": "Stel een Export Limiet in bij True (standaard) of een Productie Limiet bij False"
+        },
+        "config_entry_id": {
+          "name": "Envoy",
+          "description": "De Envoy die gebruikt moet worden. Alleen nodig als er meerdere Envoys zijn ingesteld."
+        }
+      }
+    },
+    "disable_dpel": {
+      "name": "DPEL Uitschakelen",
+      "description": "DPEL (Dynamic Power Export Limit) Uitschakelen",
+      "fields": {
+        "config_entry_id": {
+          "name": "Envoy",
+          "description": "De Envoy die gebruikt moet worden. Alleen nodig als er meerdere Envoys zijn ingesteld."
+        }
       }
     }
-  },
-  "disable_dpel": {
-    "name": "DPEL Uitschakelen",
-    "description": "DPEL (Dynamic Power Export Limit) Uitschakelen"
   }
 }
